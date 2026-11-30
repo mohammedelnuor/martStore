@@ -3,21 +3,18 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import cookieParser from "cookie-parser";
-import { rateLimit } from "express-rate-limit";
+import rateLimit from "express-rate-limit";
 import pinoHttp from "pino-http";
 
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 
 import authRoutes from "./routes/auth.routes.js";
+import userRoutes from "./routes/user.routes.js";
+import roleRoutes from "./routes/role.routes.js";
+import permissionRoutes from "./routes/permission.routes.js";
 
 const app = express();
-
-/*
-|--------------------------------------------------------------------------
-| Application Configuration
-|--------------------------------------------------------------------------
-*/
 
 app.disable("x-powered-by");
 
@@ -25,12 +22,15 @@ if (env.NODE_ENV === "production") {
   app.set("trust proxy", 1);
 }
 
-/*
-|--------------------------------------------------------------------------
-| Security Middleware
-|--------------------------------------------------------------------------
-*/
+// HTTP Logger
+app.use(
+  pinoHttp({
+    logger,
+    autoLogging: true,
+  })
+);
 
+// Security Headers
 app.use(
   helmet({
     crossOriginResourcePolicy: {
@@ -39,12 +39,7 @@ app.use(
   })
 );
 
-/*
-|--------------------------------------------------------------------------
-| CORS Configuration
-|--------------------------------------------------------------------------
-*/
-
+// CORS
 app.use(
   cors({
     origin: env.CLIENT_URL,
@@ -65,30 +60,17 @@ app.use(
   })
 );
 
-/*
-|--------------------------------------------------------------------------
-| HTTP Request Logging
-|--------------------------------------------------------------------------
-*/
+// Compression
+app.use(compression());
 
-app.use(
-  pinoHttp({
-    logger,
-  })
-);
-
-/*
-|--------------------------------------------------------------------------
-| Request Parsing
-|--------------------------------------------------------------------------
-*/
-
+// JSON
 app.use(
   express.json({
     limit: "20kb",
   })
 );
 
+// URL Encoded
 app.use(
   express.urlencoded({
     extended: true,
@@ -96,34 +78,15 @@ app.use(
   })
 );
 
-/*
-|--------------------------------------------------------------------------
-| Cookie Configuration
-|--------------------------------------------------------------------------
-*/
-
+// Cookies
 app.use(cookieParser(env.COOKIE_SECRET));
 
-/*
-|--------------------------------------------------------------------------
-| Response Compression
-|--------------------------------------------------------------------------
-*/
-
-app.use(compression());
-
-/*
-|--------------------------------------------------------------------------
-| General API Rate Limiting
-|--------------------------------------------------------------------------
-*/
-
+// General API Rate Limit
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 100,
   standardHeaders: "draft-8",
   legacyHeaders: false,
-  skip: (req) => req.method === "OPTIONS",
   message: {
     success: false,
     message: "Too many requests. Please try again later.",
@@ -132,12 +95,7 @@ const apiLimiter = rateLimit({
 
 app.use("/api", apiLimiter);
 
-/*
-|--------------------------------------------------------------------------
-| Health Check
-|--------------------------------------------------------------------------
-*/
-
+// Health Check
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -147,20 +105,19 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-/*
-|--------------------------------------------------------------------------
-| API Routes
-|--------------------------------------------------------------------------
-*/
-
+// Authentication
 app.use("/api/auth", authRoutes);
 
-/*
-|--------------------------------------------------------------------------
-| Not Found Handler
-|--------------------------------------------------------------------------
-*/
+// Users & Employees
+app.use("/api/users", userRoutes);
 
+// Roles
+app.use("/api/roles", roleRoutes);
+
+// Permissions
+app.use("/api/permissions", permissionRoutes);
+
+// 404 Handler
 app.use((req, res) => {
   res.status(404).json({
     success: false,
@@ -168,40 +125,31 @@ app.use((req, res) => {
   });
 });
 
-/*
-|--------------------------------------------------------------------------
-| Global Error Handler
-|--------------------------------------------------------------------------
-*/
+// Global Error Handler
+app.use((err, req, res, next) => {
+  const statusCode = err.statusCode || err.status || 500;
 
-app.use((error, req, res, next) => {
-  const statusCode =
-    error.statusCode ||
-    error.status ||
-    500;
-
-  logger.error(
-    {
-      err: error,
-      method: req.method,
-      url: req.originalUrl,
-    },
-    "Request error"
-  );
-
-  const response = {
-    success: false,
-    message:
-      statusCode >= 500 && env.NODE_ENV === "production"
-        ? "Internal server error."
-        : error.message || "Something went wrong.",
-  };
-
-  if (error.details && statusCode === 422) {
-    response.errors = error.details;
+  if (statusCode >= 500) {
+    req.log?.error(
+      {
+        err,
+        method: req.method,
+        url: req.originalUrl,
+      },
+      "Internal server error"
+    );
   }
 
-  res.status(statusCode).json(response);
+  res.status(statusCode).json({
+    success: false,
+    message:
+      statusCode >= 500
+        ? "Internal server error."
+        : err.message || "Request failed.",
+    ...(env.NODE_ENV !== "production" && err.details
+      ? { details: err.details }
+      : {}),
+  });
 });
 
 export default app;
